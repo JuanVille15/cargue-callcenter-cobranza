@@ -1,391 +1,249 @@
-import pandas as pd
-from pathlib import Path
-import datetime
+"""
+Transformaciones del proceso de Inactivos.
+
+Flujo:
+    crear_poblacion     -> población con TIPO_PERSONA (GCC_ASOCIADO) y ANTIGUEDAD (Demografica)
+    agr_cuotas_pagadas  -> cuotas canceladas, nombre y estado por cédula (R10)
+    cruce_general       -> población + scoring + cuotas, sin las cédulas excluidas por alivios previos
+    build_final_base    -> filtros de elegibilidad de la oferta inicial
+
+Cada columna tiene una sola fuente:
+    CEDULA                                 población
+    TIPO_PERSONA                           GCC_ASOCIADO
+    ANTIGUEDAD                             Demografica (antiguedad_anios)
+    NOMBRE_ASOCIADO, CUOTAS_CANCELADAS,
+    ESTADO_COOMEVA_HOY                     R10
+    GRUPO_SCORING                          SCORING
+
+Las funciones no escriben a disco: el pipeline decide qué se guarda en el lake.
+"""
+import logging
+
 import janitor
-from src.utils import exepciones
+import pandas as pd
 
-def unir_alivios(alivio:pd.DataFrame, alivio_sp:pd.DataFrame) -> pd.Series:
+logger = logging.getLogger(__name__)
 
+COL_GCC_ASOCIADO = ["ASO_IDENTIFICACION", "TIPO_PERSONA"]
+COL_DEMOGRAFICA = ["Identificacion", "antiguedad_anios"]
+HOMO_TIPO_PERSONA = {
+    0: "Desconocido",
+    1: "Persona Natural",
+    2: "Persona Juridica",
+}
+
+
+def _una_fila_por_cedula(df: pd.DataFrame, llave: str, fuente: str) -> pd.DataFrame:
+    """Deja una fila por cédula antes de un cruce, para que el merge no duplique la población."""
+    duplicadas = df[llave].duplicated().sum()
+    if duplicadas:
+        logger.warning("%s: %d cédulas repetidas; se conserva la primera fila de cada una", fuente, duplicadas)
+    return df.drop_duplicates(subset=llave, keep="first")
+
+
+def crear_poblacion(
+    poblacion: pd.DataFrame,
+    asociados: pd.DataFrame,
+    demografica: pd.DataFrame,
+) -> pd.DataFrame:
     """
-    Consolida las dos bases de alivios ya aplicados en una sola lista de
-    cédulas, para excluir esos asociados de la oferta de Inactivos.
+    Arma la población base de Inactivos con las columnas que necesitan los
+    filtros de elegibilidad, a partir de fuentes de la capa bronze.
 
-    Pasos aplicados:
-        - Normaliza nombres de columnas de ambos DataFrames (mayúsculas,
-          sin tildes) vía `janitor.clean_names`.
-        - Unifica la clave de cédula: `alivio` la trae en
-          IDENTIFICACION_ASOCIADO, `alivio_sp` en CEDULA_ASOCIADO — ambas
-          se castean a entero y se renombran a CEDULA.
-        - Concatena ambas bases por filas (`pd.concat`, axis=0).
-        - Elimina nulos y duplicados por CEDULA.
+    - TIPO_PERSONA sale de GCC_ASOCIADO y se homologa a texto
+      (1 -> 'Persona Natural', 2 -> 'Persona Juridica', 0 -> 'Desconocido').
+    - ANTIGUEDAD sale de Demografica (antiguedad_anios, en años).
+
+    El nombre, las cuotas canceladas y el estado NO se traen aquí: vienen de
+    R10 en `agr_cuotas_pagadas`. Traerlos de dos fuentes duplicaría columnas
+    en `cruce_general` (sufijos _x / _y).
 
     Parameters
     ----------
-    alivio : pd.DataFrame
-        DataFrame crudo de alivios aplicados (ej. 'Alivios Aplicados MT'),
-        con columna IDENTIFICACION_ASOCIADO.
-    alivio_sp : pd.DataFrame
-        DataFrame crudo de la segunda base de alivios (ej. 'Alivios Inac'),
-        con columna CEDULA_ASOCIADO.
+    poblacion : pd.DataFrame
+        Universo de cédulas de Inactivos. Debe traer la columna CEDULA.
+    asociados : pd.DataFrame
+        GCC_ASOCIADO; se usan ASO_IDENTIFICACION y TIPO_PERSONA.
+    demografica : pd.DataFrame
+        Demografica de los comunes (ya renombrada); se usan Identificacion
+        y antiguedad_anios.
 
     Returns
     -------
-    pd.Series
-        Serie de cédulas únicas y no nulas, consolidada de ambas fuentes,
-        lista para usarse en el anti-join contra la población filtrada.
+    pd.DataFrame
+        Población con CEDULA, TIPO_PERSONA y ANTIGUEDAD, una fila por cédula
+        de la población original.
     """
-    
-    alivio = alivio.copy()
-    alivio_sp = alivio_sp.copy()
-    
-    # --- Se normalizan nombres y asegura tipos --- # 
-    alivio = (janitor.clean_names(
-        df=alivio, 
-        case_type='upper', 
-        strip_accents=True, 
+    asociados = _una_fila_por_cedula(
+        asociados[COL_GCC_ASOCIADO].rename(columns={"ASO_IDENTIFICACION": "CEDULA"}),
+        "CEDULA", "GCC_ASOCIADO",
     )
-    .dropna(
-        subset= 'IDENTIFICACION_ASOCIADO', 
-        ignore_index=True, 
-    )
-    .assign(
-        CEDULA = lambda df: 
-            df['IDENTIFICACION_ASOCIADO'].astype(int)
-    )
-    .drop(
-        columns= 'IDENTIFICACION_ASOCIADO'
-    )
-    )
-    
-    # --- Se normalizan nombres y asegura tipos --- #
-    alivio_sp = (janitor.clean_names(
-        df=alivio_sp, 
-        case_type='upper', 
-        strip_accents=True, 
-    )
-    .dropna(
-        subset= 'FECHA_ENVIO_OPERACIONES', 
-        ignore_index=True, 
-    )
-    .drop_duplicates(
-        subset='CEDULA_ASOCIADO', 
-        ignore_index=True, 
-    )
-    .assign(
-        CEDULA = lambda df:
-            df['CEDULA_ASOCIADO'].astype('Int64')
-    )
-    .drop(
-        columns= 'CEDULA_ASOCIADO'
-    )           
-    )
-    
-    # --- Se concatenan los dos DataFrames --- #
-    
-    Base_alivios = (
-        pd.concat(
-            [alivio, alivio_sp], 
-            axis=0, 
-            ignore_index=True,  
-        )
-        .dropna(
-            subset=['CEDULA']
-        )
-        .drop_duplicates(
-            subset = 'CEDULA', 
-            ignore_index=True
-        )
+    demografica = _una_fila_por_cedula(
+        demografica[COL_DEMOGRAFICA].rename(columns={"Identificacion": "CEDULA", "antiguedad_anios": "ANTIGUEDAD"}),
+        "CEDULA", "Demografica",
     )
 
-    return Base_alivios['CEDULA']
+    poblacion = (
+        poblacion
+        .merge(asociados, how="left", on="CEDULA", validate="many_to_one")
+        .merge(demografica, how="left", on="CEDULA", validate="many_to_one")
+        .assign(TIPO_PERSONA=lambda df: df["TIPO_PERSONA"].astype("Int64").map(HOMO_TIPO_PERSONA))
+    )
 
-def agr_cuotas_pagadas(r10:pd.DataFrame) -> pd.DataFrame:
-    
+    logger.info(
+        "Población Inactivos: %d cédulas (%d sin TIPO_PERSONA, %d sin ANTIGUEDAD)",
+        len(poblacion), poblacion["TIPO_PERSONA"].isna().sum(), poblacion["ANTIGUEDAD"].isna().sum(),
+    )
+    return poblacion
+
+
+def agr_cuotas_pagadas(r10: pd.DataFrame) -> pd.DataFrame:
     """
-    Deriva el total de cuotas pagadas por asociado a partir del R10 crudo,
-    para usarlo como filtro de elegibilidad en Inactivos.
+    Resume R10 a una fila por cédula, con el total de cuotas canceladas, el
+    nombre y el estado en Coomeva.
 
-    R10 es un insumo compartido con MT (vía `common_files`), por lo que acá
-    se trabaja sobre una copia y no se lo muta en sitio.
+    R10 es un insumo compartido con Moras (vía `common_files`), así que se
+    trabaja sobre una copia.
 
-    Pasos aplicados:
-        - Normaliza nombres de columnas vía `janitor.clean_names`.
-        - Castea CEDULA_ASOCIADO a entero y unifica la clave a CEDULA
-          (convención usada en el resto de Inactivos), renombrando también
-          NO_CUOTAS_CANCELADAS a CUOTAS_PAGADAS.
-        - Agrupa por CEDULA y suma CUOTAS_PAGADAS, quedando una fila
-          por asociado.
+    Pasos:
+        - Normaliza nombres de columnas (`janitor.clean_names`).
+        - Renombra CEDULA_ASOCIADO -> CEDULA y NO_CUOTAS_CANCELADAS -> CUOTAS_PAGADAS.
+        - Suma CUOTAS_PAGADAS por CEDULA y NOMBRE_ASOCIADO -> CUOTAS_CANCELADAS.
+        - Agrega ESTADO_COOMEVA_HOY (primera fila de cada cédula), que
+          `build_final_base` usa como filtro.
 
     Parameters
     ----------
     r10 : pd.DataFrame
-        DataFrame crudo con la población R10 extraída desde GCC
-        (ver `extract_r10` en `extraccion/commons.py`).
+        GCC_REPORTE10 tal como lo entregan los comunes.
 
     Returns
     -------
     pd.DataFrame
-        DataFrame con columnas CEDULA y CUOTAS_CANCELADAS (suma de cuotas
-        pagadas), una fila por asociado, lista para cruzar con la
-        población de Inactivos.
+        Columnas CEDULA, NOMBRE_ASOCIADO, CUOTAS_CANCELADAS y
+        ESTADO_COOMEVA_HOY; una fila por cédula.
     """
-    # --- Se normalizar y se aseguran tipos en r10 --- #
-    
     r10 = (
-        janitor.clean_names(
-            df = r10.copy(), 
-            case_type='upper', 
-            strip_accents=True, 
-        )
-        .assign(
-            CEDULA_ASOCIADO = lambda df: 
-                df['CEDULA_ASOCIADO'].astype(int), 
-        )
-        .rename(
-            columns = {
-                'CEDULA_ASOCIADO': 'CEDULA', 
-                'NO_CUOTAS_CANCELADAS': 'CUOTAS_PAGADAS', 
-            }
-        )
-    )
-    
-    # --- Se agrupa por cedula el numero de cuotas pagadas --- #
-    tbl_cuotas_pagadas = (
-        r10.groupby(
-            by=['CEDULA','NOMBRE_ASOCIADO'],
-        )
-        .agg(
-            CUOTAS_CANCELADAS = ('CUOTAS_PAGADAS', 'sum'), 
-        )
-        .reset_index(
-            drop=False, 
-        )
-    )
-    
-    # --- Se trae el estado_hoy: Filtro Posterior--- #
-    
-    tbl_cuotas_pagadas = (
-        tbl_cuotas_pagadas
-        .merge(
-            r10[['CEDULA','ESTADO_COOMEVA_HOY']], 
-            how='left', 
-            on='CEDULA', 
-        )
-        .drop_duplicates(
-            subset='CEDULA', 
-            keep='first', 
-            ignore_index=True, 
-        )
+        janitor.clean_names(df=r10.copy(), case_type="upper", strip_accents=True)
+        .rename(columns={"CEDULA_ASOCIADO": "CEDULA", "NO_CUOTAS_CANCELADAS": "CUOTAS_PAGADAS"})
+        .assign(CEDULA=lambda df: df["CEDULA"].astype("Int64"))
     )
 
-    return tbl_cuotas_pagadas
+    cuotas = (
+        r10.groupby(by=["CEDULA", "NOMBRE_ASOCIADO"])
+        .agg(CUOTAS_CANCELADAS=("CUOTAS_PAGADAS", "sum"))
+        .reset_index()
+    )
 
-def cruce_general(Base_alivios: pd.Series, 
-                  tbl_cuotas_pagadas: pd.DataFrame, 
-                  inactivos_files: dict[str, pd.DataFrame]
-                  ) -> pd.DataFrame:
+    return (
+        cuotas
+        .merge(r10[["CEDULA", "ESTADO_COOMEVA_HOY"]], how="left", on="CEDULA")
+        .drop_duplicates(subset="CEDULA", keep="first", ignore_index=True)
+    )
+
+
+def cruce_general(
+    cedulas_excluidas: pd.Series,
+    tbl_cuotas_pagadas: pd.DataFrame,
+    inactivos_files: dict[str, pd.DataFrame],
+) -> pd.DataFrame:
     """
-    Cruza la población de Inactivos con scoring, homologación y cuotas
-    pagadas, y excluye a los asociados que ya tienen un alivio aplicado.
+    Cruza la población de Inactivos con el scoring y las cuotas pagadas, y
+    saca a las cédulas que ya tienen un alivio previo.
 
-    Pasos aplicados:
-        - Normaliza población y scoring (`janitor.clean_names`, cédula
-          casteada a entero).
-        - De scoring conserva solo CEDULA, SCORING y GRUPOS.
-        - left_join en cadena: población + scoring (por CEDULA) +
-          homologación (GRUPOS = GRUPO_SCORING) + tbl_cuotas_pagadas
-          (por CEDULA).
-        - Descarta la columna auxiliar GRUPO_SCORING tras el cruce con
-          homologación.
-        - Excluye (anti-join) los asociados presentes en `Base_alivios`.
+    Pasos:
+        - Normaliza población y scoring (`janitor.clean_names`, cédula como Int64).
+        - Del scoring conserva CEDULA y CATEGORIA_SCORE (-> GRUPO_SCORING).
+        - Cruce left: población + scoring + `tbl_cuotas_pagadas`, por CEDULA.
+        - Anti-join: excluye las cédulas de `cedulas_excluidas`.
 
-    Los nulos que puedan quedar tras el left_join con homologación
-    (asociados sin match de scoring) no se resuelven acá — se completan
-    en `build_final_base`, antes de aplicar los filtros de elegibilidad.
+    Los nulos de GRUPO_SCORING (cédulas sin scoring) se completan en
+    `build_final_base`, antes de los filtros.
 
     Parameters
     ----------
-    Base_alivios : pd.Series
-        Serie de cédulas con alivio ya aplicado (output de `unir_alivios`),
-        usada para excluir asociados de la oferta.
+    cedulas_excluidas : pd.Series
+        Cédulas con alivio previo según la tabla de exclusiones
+        (`cedulas_excluidas(exclusiones, cfg["exclusiones"]["inactivos"])`).
     tbl_cuotas_pagadas : pd.DataFrame
-        DataFrame con columnas CEDULA y CUOTAS_CANCELADAS (output de
-        `agr_cuotas_pagadas`).
+        Salida de `agr_cuotas_pagadas`.
     inactivos_files : dict[str, pd.DataFrame]
-        Diccionario con las claves 'poblacion_inactivos' y 'scoring',
-        crudos desde extracción.
+        Con las claves 'poblacion' (salida de `crear_poblacion`) y 'scoring'.
 
     Returns
     -------
     pd.DataFrame
-        Población cruzada con scoring, homologación y cuotas pagadas,
-        excluyendo a quienes ya tienen alivio aplicado.
+        Población cruzada, sin las cédulas excluidas.
     """
-    # --- Asegurar tipos de datos y filtros --- #
-    
-    ## --- Base de poblacion --- #
-    
     poblacion = (
-        janitor.clean_names(
-            df=inactivos_files['poblacion_inactivos'].copy(), 
-            case_type='upper', 
-            strip_accents=True, 
-        )
-        .assign(
-            CEDULA = lambda df:
-                df['CEDULA'].astype(int)
-        )
+        janitor.clean_names(df=inactivos_files["poblacion"].copy(), case_type="upper", strip_accents=True)
+        .assign(CEDULA=lambda df: df["CEDULA"].astype("Int64"))
     )
-    
-    ## --- Base de scoring --- #
-    
+
     scoring = (
-        janitor.clean_names(
-            inactivos_files['scoring'].copy(), 
-            case_type='upper', 
-            strip_accents=True, 
-        )
-        .assign(
-            CEDULA = lambda df:
-                df['ID'].astype(int)
-        )
-        .drop(
-            columns = 'ID'
-        )
-        .loc[:, 
-             ['CEDULA', 'CATEGORIA_SCORE']]
+        janitor.clean_names(inactivos_files["scoring"].copy(), case_type="upper", strip_accents=True)
+        .assign(CEDULA=lambda df: df["ID"].astype("Int64"))
+        .loc[:, ["CEDULA", "CATEGORIA_SCORE"]]
     )
-    
-    # --- Se cruzan las bases --- #
-    
-    ## --- Se crea la tabla homologacion --- #
-    base_final = (
-        pd.merge(
-            left=poblacion, 
-            right=scoring,
-            how='left',
-            on='CEDULA', 
-        )
-        .merge(
-            right=tbl_cuotas_pagadas, 
-            how='left', 
-            on='CEDULA', 
-        )
-        .rename(
-            columns={'CATEGORIA_SCORE': 'GRUPO_SCORING'}
-        )
-        .loc[lambda df: 
-            ~df['CEDULA'].isin(Base_alivios), 
-            :]
+    scoring = _una_fila_por_cedula(scoring, "CEDULA", "SCORING")
+
+    base = (
+        poblacion
+        .merge(scoring, how="left", on="CEDULA", validate="many_to_one")
+        .merge(tbl_cuotas_pagadas, how="left", on="CEDULA", validate="many_to_one")
+        .rename(columns={"CATEGORIA_SCORE": "GRUPO_SCORING"})
     )
 
-    return base_final
+    excluidas = base["CEDULA"].isin(cedulas_excluidas)
+    logger.info("Inactivos: %d excluidos por alivios previos (%d -> %d)",
+                excluidas.sum(), len(base), (~excluidas).sum())
+    return base.loc[~excluidas]
 
-def build_final_base(base_final:pd.DataFrame) -> pd.DataFrame:
-    
+
+def build_final_base(base_final: pd.DataFrame) -> pd.DataFrame:
     """
-    Completa valores nulos de segmentación, aplica los filtros de
-    elegibilidad de Inactivos y persiste el resultado en la capa processed.
+    Aplica los filtros de elegibilidad de Inactivos y deja la oferta inicial.
 
-    Pasos aplicados:
-        - Rellena SEGMENTO_ORIGINAL, PRIORIDAD_AJUSTADA y PRIORIDAD para
-          los asociados sin match en la tabla de homologación, con el
-          mismo criterio que usa GRUPO_SCORING == 0 ('Verde_Perfil_Bueno_2',
-          prioridad ajustada 2, 'ALTA PRIORIDAD').
-        - Filtra a los asociados elegibles: PRIORIDAD == 'ALTA PRIORIDAD',
-          ANTIGUEDAD > 5, CUOTAS_CANCELADAS > 12 y TIPO_PERSONA persona
-          natural.
-        - Exporta el resultado a data/processed/YYYYMM/AlivioInactivos/.
+    Pasos:
+        - GRUPO_SCORING vacío (sin scoring) -> 'Medio'.
+        - Filtra: GRUPO_SCORING == 'Alto', ANTIGUEDAD > 5,
+          CUOTAS_CANCELADAS > 12 y TIPO_PERSONA persona natural.
+        - Ubica NOMBRE_ASOCIADO junto a CEDULA.
+        - Deja solo ESTADO_COOMEVA_HOY == 'Inactivo' (registra cuántos sale).
+
+    No escribe a disco: el pipeline guarda el resultado en silver con
+    `guardar_salida`.
 
     Parameters
     ----------
     base_final : pd.DataFrame
-        DataFrame resultado de `cruce_general`, con población, scoring,
-        homologación y cuotas pagadas ya cruzados.
+        Salida de `cruce_general`.
 
     Returns
     -------
     pd.DataFrame
-        Base final de asociados elegibles para la oferta de Inactivos.
-
-    Raises
-    ------
-    ExportacionAlivioInacError
-        Si falla la escritura del archivo Excel en disco.
+        Oferta inicial de Inactivos, sin la columna ESTADO_COOMEVA_HOY.
     """
-    # --- fillear nulos antes de filtros --- #
-    
-    base_final = (
-        base_final
-        .fillna(
-            {
-                'GRUPO_SCORING':'Medio', 
-            }
-        )
-    )
-    
-    # --- Se filtran los asociados elegibles --- #
-    
-    base_final = (
-        base_final.loc[
-            (base_final['GRUPO_SCORING'] == 'Alto') &
-            (base_final['ANTIGUEDAD'] > 5) &
-            (base_final['CUOTAS_CANCELADAS'] > 12) &
-            (base_final['TIPO_PERSONA'].isin(['NATURAL', 
-                                              'Persona Natural'])) 
-        ]
-    )
-    
-    # --- Orden de salida de las columnas --- #
-    
-    col = base_final.pop('NOMBRE_ASOCIADO')
-    base_final.insert(
-        loc=int(base_final.columns.to_list().index('CEDULA') + 1), 
-        column='NOMBRE_ASOCIADO', 
-        value=col
-    )
-    
-    # --- Se eliminan asociados que no esten en estado Inactivo --- #
-    ## --- Alerta de asociados no Inactivos --- ##
-    NO_INACTIVOS = (base_final['ESTADO_COOMEVA_HOY'] != 'Inactivo').sum()
+    base_final = base_final.fillna({"GRUPO_SCORING": "Medio"})
 
-    if NO_INACTIVOS > 0:
-        print(f'Hay {NO_INACTIVOS} asociados no Inactivos'
-            '\nEliminando de la oferta inicial...')
+    base_final = base_final.loc[
+        (base_final["GRUPO_SCORING"] == "Alto")
+        & (base_final["ANTIGUEDAD"] > 5)
+        & (base_final["CUOTAS_CANCELADAS"] > 12)
+        & (base_final["TIPO_PERSONA"].isin(["NATURAL", "Persona Natural"]))
+    ].copy()
+
+    nombre = base_final.pop("NOMBRE_ASOCIADO")
+    position = base_final.columns.to_list().index("CEDULA") + 1
+    base_final.insert(loc=position, column="NOMBRE_ASOCIADO", value=nombre)
+
+    no_inactivos = (base_final["ESTADO_COOMEVA_HOY"] != "Inactivo").sum()
+    if no_inactivos:
+        logger.info("Hay %d asociados que no están en estado Inactivo; se eliminan de la oferta inicial", no_inactivos)
 
     base_final = (
-        base_final[
-            base_final['ESTADO_COOMEVA_HOY'] == 'Inactivo'
-        ]
-        .drop(
-            columns='ESTADO_COOMEVA_HOY'
-        )
+        base_final.loc[base_final["ESTADO_COOMEVA_HOY"] == "Inactivo"]
+        .drop(columns="ESTADO_COOMEVA_HOY")
     )
-    
-    print(f'Oferta Inicial Inactivos Creada: {len(base_final)} filas...')
-    
-    # --- Se persiste en processed --- #
-    
-    BASE_PATH = Path(__file__).parents[2].resolve()
-    MONTH = datetime.date.today().strftime(format='%Y%m')
-    OUTP_PATH = BASE_PATH / 'data' / 'processed' / MONTH / 'AlivioInactivos'
-    
-    if not OUTP_PATH.exists():
-        print(f"El directorio: {OUTP_PATH} no existe")
-        print(f"Creando directorio:{OUTP_PATH}...")
-        OUTP_PATH.mkdir(parents=True, 
-                        exist_ok=True)
-    
-    try:
-        with pd.ExcelWriter(f'{OUTP_PATH}/{MONTH}.xlsx', 
-                            engine='openpyxl', 
-                            ) as file:
-            base_final.to_excel(
-                file, 
-                index=False, 
-            )
-            print(f'Archivo Oferta Inicial -{MONTH}.xlsx creado...')
-    except Exception as e:
-        raise exepciones.ExportacionAlivioInacError(f'Error exportando: {OUTP_PATH.name} - {e}') from e
-    
+    logger.info("Oferta inicial Inactivos: %d filas", len(base_final))
     return base_final
