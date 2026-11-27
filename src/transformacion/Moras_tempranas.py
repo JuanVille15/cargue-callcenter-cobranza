@@ -1,8 +1,5 @@
 import pandas as pd
 import numpy as np
-import datetime
-from pathlib import Path
-from src.utils import exepciones
 
 def filtrar_r10(r10:pd.DataFrame) -> pd.DataFrame:
     
