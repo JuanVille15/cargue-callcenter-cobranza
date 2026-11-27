@@ -1,4 +1,5 @@
 import pandas as pd
+import numpy as np
 import datetime
 import os
 from pathlib import Path
@@ -250,16 +251,24 @@ def winsorizar(
     pd.DataFrame
         Copia de `df` con la columna `columna` winsorizada.
     """
+    
+    df = df.copy()
+    tipo = df[columna].dtype
+    
     # --- Se calculan los limites --- #
     q1 = df[columna].quantile(0.25)
     q3 = df[columna].quantile(0.75)
     iqr = q3 - q1
     
-    limite_inferior = q1 - 1.5*iqr
-    limite_superior = q3 + 1.5*iqr
+    if tipo in [int, "Int64", "int64"]:
+    
+        limite_inferior = int(np.round(q1 - 1.5*iqr, 0))
+        limite_superior = int(np.round(q3 + 1.5*iqr, 0))
+    else:
+        limite_inferior = q1 - 1.5*iqr
+        limite_superior = q3 + 1.5*iqr
     
     # --- Se genera el clipeo de la columna --- #
-    df = df.copy()
     df[columna] = (
         df[columna]
         .clip(
