@@ -1,5 +1,18 @@
 import pandas as pd
 from src.utils.helpers import exportar, extract_files
+from src.conexion.blob import leer_fuente
+
+def extract_inactivos_blob(cfg:dict, fecha:str) -> dict[str, pd.DataFrame]:
+    
+    """Extrae de la capa bronze x fecha los archivos necesarios para el proceso de inactivos"""
+    
+    fuentes = cfg["inactivos_blob"]
+    files = {}
+    for fuente, spec in fuentes.items():
+        df = leer_fuente(fuente=spec["fuente"], fecha=fecha)
+        files[fuente] = df.rename(columns=spec.get("renombrar", {}), errors="raise")
+
+    return files
 
 def extract_inactivos(paths: dict) -> dict[str, pd.DataFrame]:
     """
