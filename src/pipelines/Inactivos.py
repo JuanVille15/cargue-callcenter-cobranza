@@ -1,106 +1,121 @@
+import logging
+
 import pandas as pd
-from src.extraccion.inactivos import extract_inactivos
-from src.Model.inferencia import predict, build_output
-from src.transformacion.Inactivos import (
-    unir_alivios, agr_cuotas_pagadas, cruce_general,
-    build_final_base,
-)
+
+from src.conexion.blob import guardar_salida
+from src.extraccion.inactivos import extract_inactivos_blob
+from src.Model.inferencia import build_output, formatear_salida, predict
 from src.Model.Inactivos.build_df import (
-    serie_oferta_inicial, perfil_vinculacion, vista_360,
-    reactivaciones_previas, cruce_bases, final_matrix,
+    cruce_bases, final_matrix, perfil_vinculacion,
+    reactivaciones_previas, serie_oferta_inicial, vista_360,
+)
+from src.transformacion.alternativas import cedulas_excluidas
+from src.transformacion.Inactivos import (
+    agr_cuotas_pagadas, build_final_base, crear_poblacion, cruce_general,
 )
 
-def run_inactivos(cfg: dict,
-                  common_files:dict[str, pd.DataFrame]) -> dict[str,pd.DataFrame]:
+logger = logging.getLogger(__name__)
 
+
+def run_inactivos(
+    cfg: dict,
+    common_files: dict[str, pd.DataFrame],
+    fecha: str,
+) -> dict[str, pd.DataFrame]:
     """
-    Orquesta el pipeline completo de Inactivos: extracción, cruce
-    contra alivios previos, feature engineering, inferencia del modelo
-    de permanencia y persistencia de la oferta final.
+    Orquesta el pipeline de Inactivos leyendo del lake: población, exclusión
+    por alivios previos, filtros de elegibilidad, features, modelo de
+    permanencia y escritura de resultados en silver y gold.
 
-    Retorna la oferta envuelta en un diccionario (clave 'Inactivos') en
-    vez de un DataFrame plano, para que `consolidar_ofertas` (en
-    `transformacion/consolidado_final.py`) pueda combinar los 3
-    procesos del proyecto bajo una interfaz uniforme.
+    Etapas:
+        1. Extracción: población, GCC_ASOCIADO y SCORING desde bronze
+           (`extract_inactivos_blob`).
+        2. Oferta inicial: `crear_poblacion` (TIPO_PERSONA y ANTIGUEDAD),
+           exclusión de cédulas con alivio previo (tabla de exclusiones),
+           cuotas y estado desde R10, filtros de `build_final_base`.
+           -> silver: inactivos_poblacion
+        3. Features: Perfil, Vista 360 y reactivaciones previas.
+        4. Modelo: predicción de permanencia.
+           -> silver: inactivos_predicciones
+           -> gold:   inactivos_oferta, inactivos_resumen
+
+    Todas las salidas se escriben en alivio/<nombre>/fecha=<fecha>/; correr
+    dos veces la misma fecha reemplaza los archivos (no duplica).
+
+    Retorna la oferta envuelta en un diccionario (clave 'Inactivos') para que
+    `consolidar_ofertas` combine los tres procesos con la misma interfaz.
 
     Parameters
     ----------
     cfg : dict
-        Configuración global del proyecto (`load_config()`), con las
-        claves 'paths_inactivos', 'columnas', 'artifacts_inactivos' y
-        'out_path_inactivos'.
+        Configuración (`load_config()`). Usa 'exclusiones' -> 'inactivos',
+        'columnas' (vista360_iniciales, renombres_vista360,
+        vista360_finales, features_inactivos) y 'artifacts_inactivos'.
     common_files : dict[str, pd.DataFrame]
-        Insumos comunes ya extraídos (`extract_commons`): alivio,
-        alivio_sp, r10, Perfil, vista_360, consol_inactivos.
+        Comunes de `run_comunes`: r10, Demografica, Perfil, vista_360,
+        consol_inactivos y exclusiones.
+    fecha : str
+        Partición a procesar (YYYY-MM-DD). Define qué insumos se leen y
+        dónde se escriben las salidas.
 
     Returns
     -------
     dict[str, pd.DataFrame]
-        Diccionario con clave 'Inactivos' y la base de oferta final
-        (asociados con Prediccion == 1), lista para consolidar con los
-        otros procesos.
+        {'Inactivos': oferta} con CEDULA, NOMBRE_ASOCIADO y
+        PORCENTAJE_CONDONACION de los asociados con Prediccion == 1.
     """
+    logger.info("Extrayendo fuentes de Inactivos...")
+    files = extract_inactivos_blob(cfg=cfg, fecha=fecha)
 
-    print(' → Extrayendo archivos Inactivos...')
-
-    inac_files = extract_inactivos(
-        paths=cfg['paths_inactivos'],
+    logger.info("Generando oferta inicial de Inactivos...")
+    files["poblacion"] = crear_poblacion(
+        poblacion=files["poblacion"],
+        asociados=files["asociados"],
+        demografica=common_files["Demografica"],
     )
-
-    print('  → Gerando Base Oferta Inicial Inactivos')
-    base_alivios = unir_alivios(
-        alivio=common_files['alivio'],
-        alivio_sp=common_files['alivio_sp'],
-    )
-    tbl_cuotas_pagadas = agr_cuotas_pagadas(
-        common_files['r10'],
-    )
+    excluidas = cedulas_excluidas(common_files["exclusiones"], cfg["exclusiones"]["inactivos"])
+    tbl_cuotas_pagadas = agr_cuotas_pagadas(common_files["r10"])
     oferta_inicial = cruce_general(
-        Base_alivios=base_alivios,
+        cedulas_excluidas=excluidas,
         tbl_cuotas_pagadas=tbl_cuotas_pagadas,
-        inactivos_files=inac_files,
+        inactivos_files=files,
     )
-    oferta_inicial = build_final_base(
-        base_final=oferta_inicial,
-    )
+    oferta_inicial = build_final_base(base_final=oferta_inicial)
+    guardar_salida(oferta_inicial, "silver", "inactivos_poblacion", fecha)
 
-    print('  → Construyendo DataFrame de features...')
-    features = serie_oferta_inicial(
-        oferta_inactivos=oferta_inicial,
-    )
+    logger.info("Construyendo DataFrame de features...")
+    features = serie_oferta_inicial(oferta_inactivos=oferta_inicial)
     features = cruce_bases(
         oferta_inactivos=features,
-        perfil=perfil_vinculacion(perfil=common_files['Perfil']),
-        vista360=vista_360(vista360=common_files['vista_360'],
-                           ini_cols=cfg['columnas']['vista360_iniciales'],
-                           rename_map=cfg['columnas']['renombres_vista360'],
-                           output_cols=cfg['columnas']['vista360_finales']),
-        reactivaciones=reactivaciones_previas(common_files['consol_inactivos'],
-                                              )
+        perfil=perfil_vinculacion(perfil=common_files["Perfil"]),
+        vista360=vista_360(
+            vista360=common_files["vista_360"],
+            ini_cols=cfg["columnas"]["vista360_iniciales"],
+            rename_map=cfg["columnas"]["renombres_vista360"],
+            output_cols=cfg["columnas"]["vista360_finales"],
+        ),
+        reactivaciones=reactivaciones_previas(common_files["consol_inactivos"]),
     )
-
     x_features, features = final_matrix(
         base_final=features,
-        col_order=cfg['columnas']['features_inactivos']
+        col_order=cfg["columnas"]["features_inactivos"],
     )
 
-    print('  → Aplicando modelo de permanencia...')
-    etiquetas = predict(x_feature=x_features, 
-                        scaler_path=cfg['artifacts_inactivos']['scaler'], 
-                        model_path=cfg['artifacts_inactivos']['model'], 
-                        )
-
-    df_scored, summary, base_inicial = build_output(oferta_inicial, 
-                                                    features=features, 
-                                                    etiquetas=etiquetas, 
-                                                    proceso='Inactivos')
-    
-    base_oferta_inactivos = export(
-        df_scored=df_scored, 
-        summary=summary, 
-        base_inicial= base_inicial, 
-        proceso='Inactivos', 
-        out_path=cfg.get('out_path_inactivos', None)
+    logger.info("Aplicando modelo de permanencia...")
+    etiquetas = predict(
+        x_feature=x_features,
+        scaler_path=cfg["artifacts_inactivos"]["scaler"],
+        model_path=cfg["artifacts_inactivos"]["model"],
     )
+    df_scored, summary, base_inicial = build_output(
+        oferta_inicial,
+        features=features,
+        etiquetas=etiquetas,
+        proceso="Inactivos",
+    )
+    guardar_salida(df_scored, "silver", "inactivos_predicciones", fecha)
+    guardar_salida(base_inicial, "gold", "inactivos_oferta", fecha)
+    guardar_salida(summary, "gold", "inactivos_resumen", fecha)
 
-    return base_oferta_inactivos
+    logger.info("Oferta Inactivos: %d asociados", len(base_inicial))
+    return formatear_salida(base_inicial, proceso="Inactivos")

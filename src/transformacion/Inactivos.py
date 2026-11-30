@@ -28,8 +28,8 @@ COL_GCC_ASOCIADO = ["ASO_IDENTIFICACION", "TIPO_PERSONA"]
 COL_DEMOGRAFICA = ["Identificacion", "antiguedad_anios"]
 HOMO_TIPO_PERSONA = {
     0: "Desconocido",
-    1: "Persona Natural",
-    2: "Persona Juridica",
+    1: "Persona Juridica",
+    2: "Persona Natural",
 }
 
 

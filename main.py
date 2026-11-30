@@ -62,7 +62,7 @@ def main(fecha: str | None = None) -> None:
         print_step(f'PROCESO COMPLETADO — Oferta MT: {len(outputs['Moras'])} asociados')
         
         print_step('[4/7] Pipeline Inactivos')
-        outputs.update(Inactivos.run_inactivos(cfg=cfg, common_files=common_files))
+        outputs.update(Inactivos.run_inactivos(cfg=cfg, common_files=common_files, fecha=fecha))
         print_step(f'PROCESO COMPLETADO — Oferta INACTIVOS: {len(outputs['Inactivos'])} asociados')
         
         print_step('[5/7] Pipeline Creditos')
