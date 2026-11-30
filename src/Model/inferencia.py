@@ -180,7 +180,7 @@ def build_output(base_inicial:pd.DataFrame,
         cat_columns = [
             c for c in df_scored.columns
             if c not in num_columns and
-            c != 'CEDULA'
+            c not in ['CEDULA','Prediccion']
         ]
         
         summary = (
