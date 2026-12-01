@@ -3,7 +3,7 @@ import logging
 import azure.functions as func
 from main import main as run_pipeline
 from src.utils.helpers import load_config
-from src.pipelines import Comunes, Moras, Inactivos
+from src.pipelines import Comunes, Moras, Inactivos, Creditos
 
 app = func.FunctionApp()
 
@@ -49,6 +49,24 @@ def probar_inactivos(req: func.HttpRequest) -> func.HttpResponse:
     
     return func.HttpResponse(
         json.dumps({"fecha":fecha, "oferta":len(oferta["Inactivos"])}),
+        mimetype="application/json",
+        status_code=200,
+    )
+    
+@app.route(route="probar_creditos", auth_level=func.AuthLevel.FUNCTION)
+def probar_creditos(req: func.HttpRequest) -> func.HttpResponse:
+    """Corre comunes + exclusiones + Creditos para ?fecha=YYYY-MM-DD. Solo para pruebas."""
+    
+    fecha = req.params.get("fecha")
+    if not fecha:
+        return func.HttpResponse("Falta el parámetro ?fecha=YYYY-MM-DD", status_code=400)
+    
+    cfg = load_config()
+    comunes = Comunes.run_comunes(cfg=cfg, fecha=fecha)
+    oferta = Creditos.run_creditos(cfg=cfg, common_files=comunes, fecha=fecha)
+
+    return func.HttpResponse(
+        json.dumps({"fecha":fecha, "oferta":len(oferta["Creditos"])}),
         mimetype="application/json",
         status_code=200,
     )
