@@ -11,3 +11,9 @@ config.yaml
 # ambientes
 .venv313
 .env
+.vscode/
+
+# configuracion de func-app
+config/insumos_locales.yaml
+local.settings.json
+__blobstorage__
