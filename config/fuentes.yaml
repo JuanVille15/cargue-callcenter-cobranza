@@ -147,12 +147,14 @@ fuentes:
     archivo: GCC_HIST_ALTERNATIVAS.csv
     columnas:
       - ASO_IDENTIFICACION
+      - FACT_PAGARE
       - FECHA_APLICACION
       - ALTERNATIVA
       - GCC_TIPO_ALFABETICO
       - PROCESO_ORIGEN
     dtype:
       ASO_IDENTIFICACION: Int64
+      FACT_PAGARE: Int64
       ALTERNATIVA: string
       GCC_TIPO_ALFABETICO: string
       PROCESO_ORIGEN: string

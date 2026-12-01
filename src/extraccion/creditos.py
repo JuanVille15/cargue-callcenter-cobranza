@@ -1,5 +1,6 @@
 import pandas as pd
 from src.utils.helpers import exportar, extract_files
+from src.conexion.gcc import execute_query
 from src.conexion.blob import leer_fuente
 
 CONCEPTOS_CREDITOS = [
@@ -26,7 +27,7 @@ def extract_creditos_blob(
     for fuente, spec in fuentes.items():
         df = leer_fuente(fuente=spec["fuente"], fecha=fecha, 
                          filtro=(lambda d: d[d[COL_FILTRO.get(fuente, [])].isin(CONCEPTOS_CREDITOS)]) if fuente in ["info", "facturacion"] else None)
-        files[fuente] = df.rename(columns=spec.get("renombrar", {}), errors="raise")
+        files[fuente] = df
 
     return files
 

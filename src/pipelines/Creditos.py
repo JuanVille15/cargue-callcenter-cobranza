@@ -1,15 +1,20 @@
+import logging
+
 import pandas as pd
-from src.extraccion.creditos import extract_creditos
+from src.conexion.blob import guardar_salida
+from src.extraccion.creditos import extract_creditos_blob
 from src.transformacion.Creditos import (
-    preparar_creditos, preparar_condonaciones, 
-    preparar_alivio_previo, construir_asignacion_inicial, 
+    build_exclusiones, preparar_creditos, construir_asignacion_inicial, 
     enriquecer_asignacion, calcular_alivio_financiero, 
     aplicar_ranking_unico, 
 )
 
+logger = logging.getLogger(__name__)
+
 def run_creditos(
     cfg:dict[str,dict],
-    common_files:dict[str,pd.DataFrame]
+    common_files:dict[str,pd.DataFrame],
+    fecha:str
 ) -> dict[str,pd.DataFrame]:
 
     """
@@ -31,6 +36,8 @@ def run_creditos(
     common_files : dict[str, pd.DataFrame]
         Insumos comunes ya extraídos (`extract_commons`); acá solo se
         usa 'Demografica' (antigüedad del asociado).
+    fecha: str
+        Fecha de ejecucion del pipeline, en formato dd/mm/yyyy, para filtrar los archivos del blob
 
     Returns
     -------
@@ -41,41 +48,45 @@ def run_creditos(
         procesos.
     """
 
-    print('  → Extrayendo archivos Creditos...')
-    files = extract_creditos(
-        creditos_query=cfg['queries']['creditos'], 
-        paths=cfg['paths_creditos'],
+    logger.info('Extrayendo archivos Creditos...')
+    files = extract_creditos_blob(
+        cfg=cfg,
+        fecha=fecha,
     )
     
-    print('  → Transformando bases necesarias...')
+    logger.info('Transformando bases necesarias...')
     creditos = preparar_creditos(
-        creditos_raw=files['Creditos'], 
-    )
-    condonaciones = preparar_condonaciones(
-        condonaciones_raw=files['condonaciones'], 
-    )
-    alivio = preparar_alivio_previo(
-        alivio_raw=files['alivio_previo'], 
+        creditos_files=files, 
+        cfg=cfg
     )
     
-    print('  → Creando Base Ofrecimiento Inicial...')
+    exclusiones = build_exclusiones(
+        common_files=common_files,
+        alternativas=cfg["params"]["alternativas_creditos"]
+    )
+    
+    logger.info('Creando Base Ofrecimiento Inicial...')
     
     asignacion = enriquecer_asignacion(
-        asignacion_inicial=construir_asignacion_inicial(
+        asignacion=construir_asignacion_inicial(
             creditos=creditos, 
-            demografica=common_files['Demografica'], 
-        ), 
-        condonaciones=condonaciones, 
-        alivio_previo=alivio, 
+            demografica=common_files['Demografica'],
+        ),
+        exclusiones=exclusiones
     )
     
     asignacion = calcular_alivio_financiero(
         asignacion=asignacion, 
     )
     
-    print('  → Implementando filtro priorizacion...')
+    logger.info('Implementando filtro priorizacion...')
     base_oferta = aplicar_ranking_unico(
         asignacion=asignacion, 
     )
+    
+    # --- Se persisten los resultados en los diferentes blobs --- #
+    guardar_salida(exclusiones, "silver", "exclusiones_creditos", fecha)
+    guardar_salida(asignacion, "gold", "asignacion_creditos", fecha)
+    guardar_salida(base_oferta["Creditos"], "gold", "creditos_oferta", fecha)
 
     return base_oferta
