@@ -86,7 +86,7 @@ def run_creditos(
     
     # --- Se persisten los resultados en los diferentes blobs --- #
     guardar_salida(exclusiones, "silver", "exclusiones_creditos", fecha)
-    guardar_salida(asignacion, "gold", "asignacion_creditos", fecha)
+    guardar_salida(asignacion, "silver", "asignacion_creditos", fecha)
     guardar_salida(base_oferta["Creditos"], "gold", "creditos_oferta", fecha)
 
     return base_oferta
