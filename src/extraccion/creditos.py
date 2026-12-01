@@ -11,23 +11,38 @@ CONCEPTOS_CREDITOS = [
     "REEST CO", "CR.EDUCM",
 ]
 
-COL_FILTRO = {
-    "info":"PRODUCTO",
-    "facturacion": "CON_CODIGO",
-}
+COLS_ASOCIADO_LECTURA = [
+    "ASO_IDENTIFICACION",
+    "ASO_PRIMER_NOMBRE",
+    "ASO_SEGUNDO_NOMBRE",
+    "ASO_PRIMER_APELLIDO",
+    "ASO_SEGUNDO_APELLIDO",
+    "ESTM_CODIGO",
+    "ASO_FECHA_CAMBIO_ESTADO_MULT",
+]
 
-def extract_creditos_blob(
-    cfg:dict,
-    fecha:str,
-) -> dict[str, pd.DataFrame]:
-    
-    """Extrae las fuentes necesarias para el proceso de creditos"""
-    files = {}
+def extract_creditos_blob(cfg: dict, fecha: str) -> dict[str, pd.DataFrame]:
+    """Extrae las fuentes de creditos. Lee INFOOBL primero para filtrar
+    GCC_ASOCIADO por bloques y solo conservar los asociados con credito."""
     fuentes = cfg["creditos_blob"]
-    for fuente, spec in fuentes.items():
-        df = leer_fuente(fuente=spec["fuente"], fecha=fecha, 
-                         filtro=(lambda d: d[d[COL_FILTRO.get(fuente, [])].isin(CONCEPTOS_CREDITOS)]) if fuente in ["info", "facturacion"] else None)
-        files[fuente] = df
+    files = {}
+
+    files["info"] = leer_fuente(
+        fuente=fuentes["info"]["fuente"], fecha=fecha,
+        filtro=lambda d: d[d["PRODUCTO"].isin(CONCEPTOS_CREDITOS)],
+    )
+    ids = files["info"]["ASO_IDENTIFICACION"].dropna().unique()
+
+    files["facturacion"] = leer_fuente(
+        fuente=fuentes["facturacion"]["fuente"], fecha=fecha,
+        filtro=lambda d: d[d["CON_CODIGO"].isin(CONCEPTOS_CREDITOS)],
+    )
+    files["asociados"] = leer_fuente(
+        fuente=fuentes["asociados"]["fuente"], fecha=fecha,
+        columnas=COLS_ASOCIADO_LECTURA,
+        filtro=lambda d: d[d["ASO_IDENTIFICACION"].isin(ids)],
+    )
+    files["estados"] = leer_fuente(fuente=fuentes["estados"]["fuente"], fecha=fecha)
 
     return files
 
