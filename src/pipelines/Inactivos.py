@@ -114,8 +114,8 @@ def run_inactivos(
         proceso="Inactivos",
     )
     guardar_salida(df_scored, "silver", "inactivos_predicciones", fecha)
+    guardar_salida(summary, "silver", "inactivos_resumen", fecha)
     guardar_salida(base_inicial, "gold", "inactivos_oferta", fecha)
-    guardar_salida(summary, "gold", "inactivos_resumen", fecha)
 
     logger.info("Oferta Inactivos: %d asociados", len(base_inicial))
     return formatear_salida(base_inicial, proceso="Inactivos")

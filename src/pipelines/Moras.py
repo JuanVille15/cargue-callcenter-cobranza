@@ -68,7 +68,7 @@ def run_moras(cfg: dict, common_files: dict, fecha: str) -> dict[str,pd.DataFram
     etiquetas = predict(x_feature, cfg['artifacts_mt']['scaler'], cfg['artifacts_mt']['model'], cfg.get('threshold_mt'))
     df_scored, summary, base_inicial = build_output(tbl_factura, alivio, etiquetas, proceso='Mt')
     guardar_salida(df_scored, "silver", "moras_predicciones", fecha)
+    guardar_salida(summary, "silver", "sum_predicciones_moras", fecha)
     guardar_salida(base_inicial, "gold", "moras_ofertas", fecha)
-    guardar_salida(summary, "gold", "sum_predicciones_moras", fecha)
     
     return formatear_salida(base_inicial, proceso='Mt')
