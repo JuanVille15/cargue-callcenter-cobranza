@@ -90,6 +90,13 @@ COLS_SALIDA = [
     "TASA_NOMINAL_ANUAL",
 ]
 
+COL_NOMBRE = [
+    "ASO_PRIMER_NOMBRE", 
+    "ASO_SEGUNDO_NOMBRE",
+    "ASO_PRIMER_APELLIDO",
+    "ASO_SEGUNDO_APELLIDO",
+]
+
 def _construir_llave(pagare: pd.Series) -> pd.Series:
     """
     Construye la LLAVE de una obligación a partir del pagaré, para agrupar
@@ -192,6 +199,18 @@ def _construir_creditos_raw(
     renombres = {}
     for spec in cfg["creditos_blob"].values():
         renombres.update(spec.get("renombrar", {}))
+        
+    # --- Se crea la columna nombre_completo en asociados --- #
+    asociados = (
+        creditos_files["asociados"]
+        .assign(
+            ASO_NOMBRE_COMPLETO =  lambda d:
+                d[COL_NOMBRE[0]].str.cat(
+                    d[COL_NOMBRE[1:]], sep=" ", na_rep="", 
+                ).str.strip()
+        )
+        .drop_duplicates(subset="ASO_IDENTIFICACION", keep="first")
+    )
 
     # --- Nos traemos las columnas de cada tabla --- #
     # validate="many_to_one" revienta si la tabla derecha tiene llaves repetidas,
@@ -207,7 +226,7 @@ def _construir_creditos_raw(
         )
         .drop(columns="FACT_NUMERO_PAGARE")
         .merge(
-            right=creditos_files["asociados"][COLS_ASOCIADO],
+            right=asociados[COLS_ASOCIADO],
             how="left",
             on="ASO_IDENTIFICACION",
             validate="many_to_one",
