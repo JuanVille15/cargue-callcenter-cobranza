@@ -2,6 +2,7 @@ import pandas as pd
 import numpy as np
 import json
 import datetime
+import logging
 
 from pathlib import Path
 from typing import TypedDict
@@ -12,6 +13,8 @@ class PayloadConfig(TypedDict):
     CAMPOS_FIJOS: dict[str, str]
     MAPEO_CAMPOS: dict[str, str]
     
+
+logger = logging.getLogger(__name__)
 
 # =======================
 # CONSOLIDACION OFERTAS
@@ -92,7 +95,7 @@ def consolidar_ofertas(
                                      f'\n Columnas Faltantes: {COL_FALTANTES}')
         else:
             print(f'Oferta {k} - Correctamente Entregada')
-            outputs[k] = outputs[k][COL_NECESARIAS]
+            outputs[k] = v[COL_NECESARIAS]
         
     # --- Se realiza la consolidacion -- Outer Join --- #
     ## --- Se aseguran nombres --- ##
@@ -187,8 +190,52 @@ def consolidar_ofertas(
     if not validacion.empty:
         raise AliviosCruzadosError('Error: Se han cruzado alivio Inactivos y Moras'
                                    f'\nCantidad ids cruzados: {len(validacion)}')
-    print(f'Consolidado Ofertas creado: {len(consolidado)} filas...')
+        
+    consolidado = (
+        consolidado
+        .assign(
+            APLICA_MORAS = np.where(
+                consolidado['PORCENTAJE_CONDONACION_MORAS'].isnull(),
+                0, 
+                1
+            ), 
+            APLICA_INACTIVOS = np.where(
+                consolidado['PORCENTAJE_CONDONACION_INACTIVOS'].isnull(), 
+                0,
+                1
+            ), 
+            APLICA_CREDITOS = np.where(
+                consolidado['PORCENTAJE_CONDONACION_CREDITOS'].isnull(), 
+                0, 
+                1
+            )
+        )
+    )
     
+    logger.info('Consolidado Ofertas creado: %d filas...', len(consolidado))
+    
+    return consolidado
+
+def aplicar_reglas_prioridad(consolidado:pd.DataFrame) -> pd.DataFrame:
+    
+    """Aplica reglas de negocio de prioridad entre los 3 procesos, dejando un solo alivio
+    por asociado y anulando los porcentajes de los procesos que pierden la prioridad."""
+    
+        ## --- Reglas de negocio: Prioridad Alivio --- ##
+    ### --- Cuando se cruce Inactivos y Creditos --- ###
+    consolidado.loc[
+        ((consolidado['APLICA_INACTIVOS'] == 1) &
+        (consolidado['APLICA_CREDITOS'] == 1)),
+        ['APLICA_INACTIVOS', 'APLICA_CREDITOS', 'PORCENTAJE_CONDONACION_CREDITOS']
+    ] = [1, 0, np.nan]
+    
+    ### --- Cuando se cruce Moras y Creditos --- ###
+    consolidado.loc[
+        ((consolidado['APLICA_MORAS'] == 1) &
+        (consolidado['APLICA_CREDITOS'] == 1)),
+        ['APLICA_MORAS', 'APLICA_CREDITOS', 'PORCENTAJE_CONDONACION_MORAS']
+    ] = [0, 1, np.nan]
+
     return consolidado
 
 # ==================================
@@ -241,44 +288,6 @@ def build_payload(
     ErrorExportando
         Si falla la creación del directorio o la escritura del JSON.
     """
-    # --- Columnas APLICA_ALIVIO --- #
-    ## --- Indicador Booleano --- ##
-    consolidado = (
-        consolidado
-        .assign(
-            APLICA_MORAS = np.where(
-                consolidado['PORCENTAJE_CONDONACION_MORAS'].isnull(),
-                0, 
-                1
-            ), 
-            APLICA_INACTIVOS = np.where(
-                consolidado['PORCENTAJE_CONDONACION_INACTIVOS'].isnull(), 
-                0,
-                1
-            ), 
-            APLICA_CREDITOS = np.where(
-                consolidado['PORCENTAJE_CONDONACION_CREDITOS'].isnull(), 
-                0, 
-                1
-            )
-        )
-    )
-    
-    ## --- Reglas de negocio: Prioridad Alivio --- ##
-    ### --- Cuando se cruce Inactivos y Creditos --- ###
-    consolidado.loc[
-        ((consolidado['APLICA_INACTIVOS'] == 1) &
-        (consolidado['APLICA_CREDITOS'] == 1)),
-        ['APLICA_INACTIVOS', 'APLICA_CREDITOS', 'PORCENTAJE_CONDONACION_CREDITOS']
-    ] = [1, 0, np.nan]
-    
-    ### --- Cuando se cruce Moras y Creditos --- ###
-    consolidado.loc[
-        ((consolidado['APLICA_MORAS'] == 1) &
-        (consolidado['APLICA_CREDITOS'] == 1)),
-        ['APLICA_MORAS', 'APLICA_CREDITOS', 'PORCENTAJE_CONDONACION_MORAS']
-    ] = [0, 1, np.nan]
-    
     # --- GENERAMOS PAYLOAD --- #
     ## --- Estructura base --- ##
     estructura_base = {campo: "" for campo in payload_config['TOTAL_CAMPOS']}
