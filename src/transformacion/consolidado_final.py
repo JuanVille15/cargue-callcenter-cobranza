@@ -6,12 +6,30 @@ import logging
 
 from pathlib import Path
 from typing import TypedDict
-from src.utils.exepciones import ColNecesariasError, AliviosCruzadosError, ErrorExportando
+from src.utils.exepciones import (
+    ColNecesariasError, AliviosCruzadosError, 
+    ErrorExportando
+)
 
 class PayloadConfig(TypedDict):
     TOTAL_CAMPOS: list[str]
     CAMPOS_FIJOS: dict[str, str]
     MAPEO_CAMPOS: dict[str, str]
+    
+COL_FINAL = [
+    "ASO_IDENTIFICACION",
+    "NOMBRE_ASOCIADO",
+    "PAGARE", 
+    "APLICA_MORAS", 
+    "PORCENTAJE_CONDONACION_MORAS", 
+    "MAX_APLICABLE_MORAS", 
+    "APLICA_INACTIVOS",
+    "PORCENTAJE_CONDONACION_INACTIVOS",
+    "MAX_APLICABLE_INACTIVOS",
+    "APLICA_CREDITOS",
+    "PORCENTAJE_CONDONACION_CREDITOS",
+    "MAX_APLICABLE_CREDITOS",
+]
     
 
 logger = logging.getLogger(__name__)
@@ -235,8 +253,15 @@ def aplicar_reglas_prioridad(consolidado:pd.DataFrame) -> pd.DataFrame:
         (consolidado['APLICA_CREDITOS'] == 1)),
         ['APLICA_MORAS', 'APLICA_CREDITOS', 'PORCENTAJE_CONDONACION_MORAS']
     ] = [0, 1, np.nan]
+    
+    # --- Validar si faltan columnas --- #
+    
+    col_faltantes = [c for c in COL_FINAL if c not in consolidado.columns]
+    if col_faltantes:
+        raise ColNecesariasError(f'Error aplicando reglas de prioridad:'
+                                 f'\n Columnas Faltantes: {col_faltantes}')
 
-    return consolidado
+    return consolidado[COL_FINAL]
 
 # ==================================
 # GENERACION/ PERSISTENCIA: PAYLOAD
