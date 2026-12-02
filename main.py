@@ -1,104 +1,94 @@
+"""
+Orquestador del proceso de Alivio Financiero.
+
+Corre, para una fecha (partición del lake):
+    1. Comunes    -> valida insumos y frescura de GCC, extrae comunes y arma exclusiones (silver)
+    2. Moras      -> oferta de Moras Tempranas
+    3. Inactivos  -> oferta de Inactivos
+    4. Créditos   -> oferta de Créditos
+    5. Consolidado -> una oferta por asociado, guardada en gold:
+                      alivio/consolidado_ofertas/fecha=<fecha>/consolidado_ofertas.parquet
+
+Uso:
+    Local:  python main.py [YYYY-MM-DD]     (por defecto, hoy en Bogotá)
+    Azure:  function_app.alivio_diario llama a main().
+
+Si algo falla, main registra el error (con el paso y la fecha) y lo vuelve a
+lanzar: quien llamó decide qué hacer (salir con código 1 en local, marcar la
+ejecución como fallida en Azure).
+"""
 import logging
 import sys
-import traceback
-import warnings
-
+import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from dotenv import load_dotenv
-from src.conexion.blob import guardar_salida
-from src.utils.helpers import print_step, load_config
-from src.utils.exepciones import (
-    GCCconexionError, GCCdesactualizadoError,
-    ErrorConsultadoDemografica, ErrorConsultadoPerfil,
-    EmptyDataFrameError, ErrorCargandoArterfacto, ErrorExportando,
-    ExportacionAlivioInacError, ErrorConsultadoVista360,
-    ColNecesariasError, AliviosCruzadosError, ErrorEnvioOferta, 
-)
-from src.utils.notificacion import enviar_notificacion
-from src.extraccion.commons import extract_common_blob
-from src.transformacion.alternativas import tabla_exclusiones, alternativas_vigentes
-from src.pipelines import Moras, Inactivos, Creditos, consolidado
 
-warnings.filterwarnings('ignore')
+from src.conexion.blob import guardar_salida
+from src.pipelines import Comunes, Creditos, Inactivos, Moras, consolidado
+from src.utils.helpers import load_config
+
+logger = logging.getLogger(__name__)
+
 
 def main(fecha: str | None = None) -> None:
-    cfg = load_config()
+    """
+    Corre el proceso completo para `fecha` (YYYY-MM-DD). Por defecto, hoy en Bogotá.
+
+    Correr dos veces la misma fecha reemplaza las salidas de esa fecha (no duplica).
+    """
     fecha = fecha or datetime.now(ZoneInfo("America/Bogota")).strftime("%Y-%m-%d")
-    
+    inicio = time.perf_counter()
+    paso = "Cargando configuración"
+    logger.info("Inicio proceso Alivio Financiero (fecha=%s)", fecha)
+
     try:
-        print_step('[1/6] Extrayendo bases comunes')
-        common_files = extract_common_blob(fecha=fecha, cfg=cfg)
-        
-        print_step('[2/6] Creando base de exclusiones')
-        vigentes= alternativas_vigentes(common_files["hist_alternativas"], cfg["params"]["procesos_alternativas"])
-        common_files["exclusiones"] = tabla_exclusiones(vigentes=vigentes, perseverados=common_files["perseverados"])
-        guardar_salida(common_files["exclusiones"], "silver", "exclusiones", fecha)
+        cfg = load_config()
 
-        # --- Se guardan los Outputs --- #
-        outputs = {}
-        
-        print_step('[3/6] Pipeline Moras Tempranas')
-        outputs.update(Moras.run_moras(cfg=cfg, common_files=common_files, fecha=fecha))
-        print_step(f'PROCESO COMPLETADO — Oferta MT: {len(outputs['Moras'])} asociados')
-        
-        print_step('[4/6] Pipeline Inactivos')
-        outputs.update(Inactivos.run_inactivos(cfg=cfg, common_files=common_files, fecha=fecha))
-        print_step(f'PROCESO COMPLETADO — Oferta INACTIVOS: {len(outputs['Inactivos'])} asociados')
-        
-        print_step('[5/6] Pipeline Creditos')
-        outputs.update(Creditos.run_creditos(cfg=cfg, common_files=common_files, fecha=fecha))
-        print_step(f'PROCESO COMPLETADO — Oferta CREDITOS: {len(outputs['Creditos'])} asociados')
-        
-        print_step('[6/6] Consolidado ofertas finales, tabla lista para BI')
-        tbl_final = consolidado.run_consolidado(outputs=outputs, cols=cfg['columnas']['col_necesarias_post'], fecha=fecha)
-        print_step(f'PROCESO COMPLETADO — Oferta CREDITOS: {len(outputs['Creditos'])} asociados')
+        paso = "[1/5] Comunes: insumos, frescura de GCC y exclusiones"
+        logger.info(paso)
+        comunes = Comunes.run_comunes(cfg=cfg, fecha=fecha)
+
+        procesos = [
+            ("[2/5] Moras Tempranas", "Moras", Moras.run_moras),
+            ("[3/5] Inactivos", "Inactivos", Inactivos.run_inactivos),
+            ("[4/5] Créditos", "Creditos", Creditos.run_creditos),
+        ]
+        outputs: dict = {}
+        for paso, clave, run in procesos:
+            logger.info(paso)
+            outputs.update(run(cfg=cfg, common_files=comunes, fecha=fecha))
+            logger.info("%s: oferta de %d asociados", clave, len(outputs[clave]))
+
+        paso = "[5/5] Consolidado de ofertas"
+        logger.info(paso)
+        tbl_final = consolidado.run_consolidado(
+            outputs=outputs,
+            cols=cfg["columnas"]["col_necesarias_post"],
+        )
         guardar_salida(tbl_final, "gold", "consolidado_ofertas", fecha)
-    except GCCdesactualizadoError as e:
-        print(f'DW GCC desactualizado: {e}')
-        traceback.print_exc()
-        sys.exit(1)
-    except EmptyDataFrameError as e:
-        print(f'Población vacía — el proceso se detiene: {e}')
-        traceback.print_exc()
-        sys.exit(1)
-    except ErrorCargandoArterfacto as e:
-        print(f'Error cargando artefacto ML: {e}')
-        traceback.print_exc()
-        sys.exit(1)
-    except ErrorExportando as e:
-        print(f'Error exportando resultados: {e}')
-        traceback.print_exc()
-        sys.exit(1)
-    except ExportacionAlivioInacError as e:
-        print(f'Error exportando oferta alivio: {e}')
-        traceback.print_exc()
-        sys.exit(1)
-    except ColNecesariasError as e:
-        print(f'Error consolidando ofertas — columnas faltantes: {e}')
-        traceback.print_exc()
-        sys.exit(1)
-    except AliviosCruzadosError as e:
-        print(f'Error consolidando ofertas — alivios cruzados: {e}')
-        traceback.print_exc()
-        sys.exit(1)
-    except ErrorEnvioOferta as e:
-        print(f'Error enviando oferta a Wolkvox: {e}')
-        traceback.print_exc()
-        respuesta_error = getattr(e, 'response', None)
-        if respuesta_error is not None:
-            try:
-                enviar_notificacion(response=respuesta_error,)
-            except Exception as notif_error:
-                print(f'Adicionalmente, no se pudo notificar por correo: {notif_error}')
-        sys.exit(1)
-    except Exception as e:
-        print(f'Error inesperado: {e}')
-        traceback.print_exc()
-        sys.exit(1)
 
-if __name__ == '__main__':
+    except Exception:
+        logger.exception(
+            "Proceso Alivio Financiero FALLÓ en '%s' (fecha=%s, %.0f s)",
+            paso, fecha, time.perf_counter() - inicio,
+        )
+        raise
+
+    logger.info(
+        "Proceso Alivio Financiero completado (fecha=%s): %d asociados en el consolidado, %.0f s",
+        fecha, len(tbl_final), time.perf_counter() - inicio,
+    )
+
+
+if __name__ == "__main__":
+    from dotenv import load_dotenv
+
     load_dotenv()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("azure").setLevel(logging.WARNING)
-    main(sys.argv[1] if len(sys.argv) > 1 else None)
+    logging.captureWarnings(True)
+
+    try:
+        main(sys.argv[1] if len(sys.argv) > 1 else None)
+    except Exception:
+        sys.exit(1)

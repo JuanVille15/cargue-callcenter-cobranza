@@ -29,7 +29,7 @@ def validar_frescura(fecha: str) -> None:
     fac = leer_fuente("STG_GCC_FACTURACION", fecha=fecha, columnas=["FACT_FECHA_CREA"])
     ultima = fac["FACT_FECHA_CREA"].max()
     
-    if pd.isna(ultima) or ultima.date() != datetime.datetime.fromisoformat(fecha):
+    if pd.isna(ultima) or ultima.date() != datetime.datetime.fromisoformat(fecha).date():
         ultima_txt = "sin fechas" if pd.isna(ultima) else f"{ultima:%Y-%m-%d}"
         raise GCCdesactualizadoError(
             f"La facturacion de la particion {fecha} llega hasta {ultima_txt}; se esperaba {fecha}."

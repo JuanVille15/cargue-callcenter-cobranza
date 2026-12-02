@@ -12,7 +12,6 @@ logger = logging.getLogger(__name__)
 def run_consolidado(
     outputs:dict[str,pd.DataFrame],
     cols:dict[str,list],
-    fecha:str
 ) -> pd.DataFrame:
     """
     Orquesta la consolidacion de ofertas finales de los 3 procesos (Moras, Inactivos y Creditos)
