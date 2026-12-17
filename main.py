@@ -2,12 +2,14 @@
 Orquestador del proceso de Alivio Financiero.
 
 Corre, para una fecha (partición del lake):
-    1. Comunes    -> valida insumos y frescura de GCC, extrae comunes y arma exclusiones (silver)
-    2. Moras      -> oferta de Moras Tempranas
-    3. Inactivos  -> oferta de Inactivos
-    4. Créditos   -> oferta de Créditos
+    1. Comunes     -> valida insumos y frescura de GCC, extrae comunes y arma exclusiones (silver)
+    2. Moras       -> oferta de Moras Tempranas
+    3. Inactivos   -> oferta de Inactivos
+    4. Créditos    -> oferta de Créditos
     5. Consolidado -> una oferta por asociado, guardada en gold:
                       alivio/consolidado_ofertas/fecha=<fecha>/consolidado_ofertas.parquet
+    6. Info GCC    -> el consolidado enriquecido con la facturación de GCC, en gold:
+                      alivio/oferta_callcenter/fecha=<fecha>/oferta_callcenter.parquet
 
 Uso:
     Local:  python main.py [YYYY-MM-DD]     (por defecto, hoy en Bogotá)
@@ -25,6 +27,7 @@ from zoneinfo import ZoneInfo
 
 from src.conexion.blob import guardar_salida
 from src.pipelines import Comunes, Creditos, Inactivos, Moras, consolidado
+from src.pipelines.info_gcc import run_info_gcc
 from src.utils.helpers import load_config
 
 logger = logging.getLogger(__name__)
@@ -44,14 +47,14 @@ def main(fecha: str | None = None) -> None:
     try:
         cfg = load_config()
 
-        paso = "[1/5] Comunes: insumos, frescura de GCC y exclusiones"
+        paso = "[1/6] Comunes: insumos, frescura de GCC y exclusiones"
         logger.info(paso)
         comunes = Comunes.run_comunes(cfg=cfg, fecha=fecha)
 
         procesos = [
-            ("[2/5] Moras Tempranas", "Moras", Moras.run_moras),
-            ("[3/5] Inactivos", "Inactivos", Inactivos.run_inactivos),
-            ("[4/5] Créditos", "Creditos", Creditos.run_creditos),
+            ("[2/6] Moras Tempranas", "Moras", Moras.run_moras),
+            ("[3/6] Inactivos", "Inactivos", Inactivos.run_inactivos),
+            ("[4/6] Créditos", "Creditos", Creditos.run_creditos),
         ]
         outputs: dict = {}
         for paso, clave, run in procesos:
@@ -59,13 +62,22 @@ def main(fecha: str | None = None) -> None:
             outputs.update(run(cfg=cfg, common_files=comunes, fecha=fecha))
             logger.info("%s: oferta de %d asociados", clave, len(outputs[clave]))
 
-        paso = "[5/5] Consolidado de ofertas"
+        paso = "[5/6] Consolidado de ofertas"
         logger.info(paso)
         tbl_final = consolidado.run_consolidado(
             outputs=outputs,
             cols=cfg["columnas"]["col_necesarias_post"],
         )
         guardar_salida(tbl_final, "gold", "consolidado_ofertas", fecha)
+
+        # Comunes y las ofertas por proceso ya no se usan: se liberan antes de
+        # leer GCC, que es la extracción más pesada del job.
+        del comunes, outputs
+
+        paso = "[6/6] Enriquecimiento con información de GCC"
+        logger.info(paso)
+        oferta = run_info_gcc(cfg=cfg, consolidado=tbl_final, fecha=fecha)
+        guardar_salida(oferta, "gold", "oferta_callcenter", fecha)
 
     except Exception:
         logger.exception(
@@ -75,8 +87,8 @@ def main(fecha: str | None = None) -> None:
         raise
 
     logger.info(
-        "Proceso Alivio Financiero completado (fecha=%s): %d asociados en el consolidado, %.0f s",
-        fecha, len(tbl_final), time.perf_counter() - inicio,
+        "Proceso Alivio Financiero completado (fecha=%s): %d asociados en la oferta, %.0f s",
+        fecha, len(oferta), time.perf_counter() - inicio,
     )
 
 

@@ -43,12 +43,14 @@ fuentes:
       - FACT_VALOR_CUOTA_MES
       - FACT_NUMERO_CUOTAS_ATRASADAS
       - FACT_NUMERO_PAGARE
+      - FACT_VALOR_VENCIDO
       - COR_NUMERO_CORTE
       - FACT_VALOR_CUENTA_COBRAR
       - FACT_INTERES_MORA_CORTE
       - FACT_DIAS_DE_MORA
       - FACT_CUOTA_PAGADA
       - FACT_CUOTAS_PACTADAS
+      - FACT_PERIODO_FACTURACION
       - FACT_FECHA_CREA
     dtype:
       ASO_IDENTIFICACION: Int64
@@ -57,12 +59,14 @@ fuentes:
       FACT_VALOR_CUOTA_MES: float64
       FACT_NUMERO_CUOTAS_ATRASADAS: Int64
       FACT_NUMERO_PAGARE: Int64
+      FACT_VALOR_VENCIDO: Int64
       COR_NUMERO_CORTE: Int64
       FACT_VALOR_CUENTA_COBRAR: float64
       FACT_INTERES_MORA_CORTE: float64
       FACT_DIAS_DE_MORA: Int64
       FACT_CUOTA_PAGADA: Int64
       FACT_CUOTAS_PACTADAS: Int64
+      FACT_PERIODO_FACTURACION: Int64
     fechas: [FACT_FECHA_CREA]
     separador: ";"
     decimal: ","
@@ -164,6 +168,8 @@ fuentes:
 
   GCC_CORTE_FACTURACION:
     archivo: GCC_CORTE_FACTURACION.csv
+    dtype:
+      COR_NUMERO_CORTE: Int64
     requerido: false
     separador: ";"
     decimal: ","
