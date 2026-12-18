@@ -213,6 +213,9 @@ def resumen_credito(files: dict[str, pd.DataFrame]) -> pd.DataFrame:
         .assign(VALOR_VENCIDO=_valor_vencido)
         .loc[:, COL_CREDITOS]
         .rename(columns=RENOMBRE_CREDITOS)
+        .astype({"CUOTA_MES_CREDITO": "float64", "VALOR_VENCIDO_CREDITO": "float64"})
+        .round({"CUOTA_MES_CREDITO": 0, "VALOR_VENCIDO_CREDITO": 0})
+        .astype({"CUOTA_MES_CREDITO": "Int64", "VALOR_VENCIDO_CREDITO": "Int64"})
         .sort_values(["ASO_IDENTIFICACION", "PAGARE"], ignore_index=True)
     )
 
